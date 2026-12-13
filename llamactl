@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+set -e
+
+PROG_NAME="$(basename "$0")"
+APPS_DIR="$HOME/Applications"
+REPO_DIR="$APPS_DIR/llama.cpp"
+BUILD_DIR="$REPO_DIR/build"
+SERVER_BIN="$BUILD_DIR/bin/llama-server"
+BENCH_BIN="$BUILD_DIR/bin/llama-bench"
+GGUF_REL_PATH=".cache/huggingface/hub/models--bartowski--Ling-3.0-tiny-GGUF/snapshots/ea072726af0d2e8ba325b2f90fc0efa762105a91/Ling-3.0-tiny-Q4_K_M.gguf"
+GGUF_PATH="$HOME/$GGUF_REL_PATH"
+HF_REPO="bartowski/Ling-3.0-tiny-GGUF:Q4_K_M"
+
+show_main_help() {
+  cat <<EOF
+Usage: $PROG_NAME <command> [options]
+
+Available commands:
+  init            Create ~/Applications and clone llama.cpp (if not already present)
+  update          Pull latest changes and build incrementally
+  rebuild         Pull latest changes, remove build/, and build from scratch
+  server          Start llama-server (optional: -c <k>, default 32 -> 32768)
+  bench           Run llama-bench (optional: -r <count>, default 10)
+  help            Show this help message
+
+Run '$PROG_NAME <command> --help' for command-specific usage.
+EOF
+}
+
+show_init_help() {
+  cat <<EOF
+Usage: $PROG_NAME init [-h|--help]
+
+Create ~/Applications and clone llama.cpp into ~/Applications/llama.cpp.
+Does nothing and exits cleanly if the repository is already cloned.
+EOF
+}
+
+show_update_help() {
+  cat <<EOF
+Usage: $PROG_NAME update [-h|--help]
+
+Pull the latest changes in llama.cpp and run an incremental build
+preserving the existing build/ directory.
+EOF
+}
+
+show_rebuild_help() {
+  cat <<EOF
+Usage: $PROG_NAME rebuild [-h|--help]
+
+Pull the latest changes in llama.cpp, remove build/, and build from scratch.
+EOF
+}
+
+show_server_help() {
+  cat <<EOF
+Usage: $PROG_NAME server [-c <k>] [-h|--help]
+
+Start llama-server with --jinja and --no-models-autoload.
+
+Options:
+  -c <k>      Context size multiplier in 1024-token units (default: 32 -> 32768)
+  -h, --help  Show this help message and exit
+EOF
+}
+
+show_bench_help() {
+  cat <<EOF
+Usage: $PROG_NAME bench [-r <count>] [-h|--help]
+
+Run llama-bench against Ling-3.0-tiny-Q4_K_M.gguf if present.
+
+Options:
+  -r <count>  Number of benchmark repetitions (default: 10)
+  -h, --help  Show this help message and exit
+EOF
+}
+
+require_repo() {
+  if [ ! -d "$REPO_DIR/.git" ]; then
+    echo "Error: $REPO_DIR not found. Run '$PROG_NAME init' first." >&2
+    exit 1
+  fi
+  cd "$REPO_DIR"
+}
+
+build_project() {
+  cmake -B "$BUILD_DIR"
+  cmake --build "$BUILD_DIR" --config Release -j "$(nproc)"
+}
+
+check_help_arg() {
+  local help_fn="$1"
+  shift
+  for arg in "$@"; do
+    case "$arg" in
+      -h|--help)
+        "$help_fn"
+        exit 0
+        ;;
+    esac
+  done
+}
+
+is_pos_int() {
+  [[ "$1" =~ ^[1-9][0-9]*$ ]]
+}
+
+cmd_init() {
+  check_help_arg show_init_help "$@"
+  mkdir -p "$APPS_DIR"
+  if [ -d "$REPO_DIR/.git" ]; then
+    echo "Repository already exists at $REPO_DIR. Skipping clone."
+    exit 0
+  fi
+  git clone https://github.com/ggml-org/llama.cpp.git "$REPO_DIR"
+}
+
+cmd_update() {
+  check_help_arg show_update_help "$@"
+  require_repo
+  git pull
+  build_project
+}
+
+cmd_rebuild() {
+  check_help_arg show_rebuild_help "$@"
+  require_repo
+  git pull
+  rm -rf "$BUILD_DIR"
+  build_project
+}
+
+cmd_server() {
+  check_help_arg show_server_help "$@"
+  local ctx_k="32"
+  OPTIND=1
+  while getopts ":c:" opt; do
+    case "$opt" in
+      c) ctx_k="$OPTARG" ;;
+      \?)
+        echo "Error: Unknown option -$OPTARG" >&2
+        show_server_help >&2
+        exit 1
+        ;;
+      :)
+        echo "Error: Option -$OPTARG requires an argument." >&2
+        show_server_help >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if ! is_pos_int "$ctx_k"; then
+    echo "Error: -c must be a positive integer (e.g., 32, 64, 128)." >&2
+    exit 1
+  fi
+
+  if [ ! -x "$SERVER_BIN" ]; then
+    echo "Error: $SERVER_BIN not found or not executable. Run '$PROG_NAME update' first." >&2
+    exit 1
+  fi
+
+  local ctx_tokens=$((ctx_k * 1024))
+  "$SERVER_BIN" --jinja --no-models-autoload -c "$ctx_tokens"
+}
+
+cmd_bench() {
+  check_help_arg show_bench_help "$@"
+  local reps="10"
+  OPTIND=1
+  while getopts ":r:" opt; do
+    case "$opt" in
+      r) reps="$OPTARG" ;;
+      \?)
+        echo "Error: Unknown option -$OPTARG" >&2
+        show_bench_help >&2
+        exit 1
+        ;;
+      :)
+        echo "Error: Option -$OPTARG requires an argument." >&2
+        show_bench_help >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if ! is_pos_int "$reps"; then
+    echo "Error: -r must be a positive integer (default: 10)." >&2
+    exit 1
+  fi
+
+  if [ ! -f "$GGUF_PATH" ]; then
+    cat >&2 <<EOF
+Error: GGUF model file not found.
+
+Expected file:
+  ~/$GGUF_REL_PATH
+
+Download it first using:
+  llama download -hf $HF_REPO
+
+Once the download finishes, run this command again.
+EOF
+    exit 1
+  fi
+
+  if [ ! -x "$BENCH_BIN" ]; then
+    echo "Error: $BENCH_BIN not found or not executable. Run '$PROG_NAME update' first." >&2
+    exit 1
+  fi
+
+  "$BENCH_BIN" -r "$reps" -m "$GGUF_PATH"
+}
+
+cmd_help() {
+  local target="${1:-}"
+  case "$target" in
+    "")      show_main_help ;;
+    init)    show_init_help ;;
+    update)  show_update_help ;;
+    rebuild) show_rebuild_help ;;
+    server)  show_server_help ;;
+    bench)   show_bench_help ;;
+    help)    show_main_help ;;
+    *)
+      echo "Error: Unknown command '$target'" >&2
+      show_main_help >&2
+      exit 1
+      ;;
+  esac
+}
+
+SUBCMD="${1:-help}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+
+case "$SUBCMD" in
+  init)           cmd_init "$@" ;;
+  update)         cmd_update "$@" ;;
+  rebuild)        cmd_rebuild "$@" ;;
+  server)         cmd_server "$@" ;;
+  bench)          cmd_bench "$@" ;;
+  help|--help|-h) cmd_help "$@" ;;
+  *)
+    echo "Error: Unknown command '$SUBCMD'" >&2
+    show_main_help >&2
+    exit 1
+    ;;
+esac
