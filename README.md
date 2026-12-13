@@ -7,8 +7,7 @@ Currently this is a standalone wrapper, later this will be merged into jarvis-cm
 ```sh
 git clone <this_repo>
 cd <this_repo>
-cp llamactl ~/.local/bin
-chmod +x ~/.local/bin/llamactl
+make install # or make reinstall
 ```
 
 You're all set.
